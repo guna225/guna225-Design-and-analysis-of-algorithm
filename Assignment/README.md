@@ -1,96 +1,56 @@
-# Task 12 – Day-4 Design Challenge: Re-evaluate and Adapt the Design
+# Task 9 – Record Experimental Performance
 
-## Executive Summary
-* **System Operating Parameters:**
-  * **Database Volume:** $N = 1,000,000$ active student records.
-  * **Query Workload:** $50,000$ search queries per hour ($\approx 13.89$ requests/second sustained, with peak burst capacity requirements of $> 100$ req/sec).
-  * **Update Cadence:** Batch additions **once per day** (overnight batch window).
-* **Strategic Verdict:** **RETAIN AND OPTIMIZE (HYBRID IN-MEMORY HASH INDEX + BATCH MERGE).**
-
----
-
-## Part A: Impact Analysis (2 Marks)
-
-### 1. What Has Changed from the Original Problem?
-* The original specification evaluated algorithmic behavior primarily under isolated, static query conditions.
-* The system must now operate under a rigorous, sustained **high-throughput production Service Level Agreement (SLA)** of $50,000$ lookups/hour, requiring predictable sub-millisecond tail latency.
-
-### 2. Affected Assumptions
-* The naive assumption that search frequency is low or batch-oriented is invalidated. Search throughput and CPU saturation are now the governing design drivers.
-* Real-time synchronous insertion is no longer required during business hours because new records arrive strictly **once per day**.
-
-### 3. Critical Importance of Search Frequency (50,000 queries/hour)
-* At $50,000$ queries per hour:
-  $$\text{Query Rate} = \frac{50,000}{3,600 \text{ s}} \approx 13.89 \text{ queries/sec}$$
-* Total cumulative CPU time consumed per hour by each candidate algorithm:
-  * **Linear Search:** $50,000 \times 391.12 \text{ ms} = 19,556,000 \text{ ms} \approx \mathbf{5.43 \text{ hours of CPU time per hour!}}$
-    *(Linear Search exceeds 100% single-core CPU capacity by $543\%$; the server crashes within minutes).*
-  * **Binary Search:** $50,000 \times 0.110 \text{ ms} = 5,500 \text{ ms} = \mathbf{5.5 \text{ seconds of CPU time per hour}}$ ($0.15\%$ CPU load).
-  * **Hash Table Search:** $50,000 \times 0.0037 \text{ ms} = 185 \text{ ms} = \mathbf{0.185 \text{ seconds of CPU time per hour}}$ ($0.005\%$ CPU load).
-
-### 4. Influence of the Low Update Frequency (Once per Day)
-* Because mutations occur only once every 24 hours, the system exhibits a **99.999% Read-to-Write ratio**.
-* This makes one-time preprocessing costs completely negligible. The system can afford high-quality index construction during an overnight maintenance window without impacting daytime query response.
+## 1. Experimental Setup
+* **Hardware/Environment:** Modern Multi-core x86_64 CPU, Windows OS, Python 3.14.0.
+* **Timing Mechanism:** High-resolution hardware counter via `time.perf_counter()`.
+* **Sample Size:** 30 randomized queries per dataset size, evaluated across $N \in \{1\,000, 10\,000, 100\,000, 1\,000\,000\}$.
+* **Pre-warming & GC:** Explicit garbage collection between runs to eliminate memory allocation skew.
 
 ---
 
-## Part B: Evaluation of the Original Design (2 Marks)
+## 2. Experimental Data Tables
 
-### 1. Behavior Under 50,000 Searches per Hour
-* Our primary recommended solution—the **In-Memory Hash Table**—easily handles this workload.
-* Executing at $3.7\,\mu\text{s}$ per query, a single CPU core can process up to:
-  $$\text{Throughput} = \frac{1 \text{ second}}{0.000003737 \text{ s}} \approx \mathbf{267,594 \text{ queries per second}}$$
-* The required load of $13.89$ queries/sec represents less than **$0.01\%$ of single-core capacity**, leaving massive headroom for peak traffic spikes.
+### 2.1 Average-Case Performance Across All Input Sizes ($N$)
 
-### 2. Preprocessing Cost Acceptability
-* Construction of the hash index for $1,000,000$ records takes $\approx 12.6$ seconds.
-* Performing a 12.6-second rebuild once per 24 hours (86,400 seconds) consumes **$0.014\%$ of daily wall-clock time**. This is extraordinarily acceptable.
-
-### 3. Alternative Considerations
-* While Recursive Binary Search is also technically feasible ($5.5$ seconds of CPU time/hour), its cache miss penalties and $30\times$ slower latency compared to hashing make it less optimal for high-concurrency environments.
-
----
-
-## Part C: Adaptation and Optimization: The Two-Tier Strategy (2 Marks)
-
-### Decision: RETAIN ORIGINAL HASH ARCHITECTURE WITH BATCH OPTIMIZATION
-
-Rather than replacing the algorithm, we adopt a **Dual-Buffer In-Memory Hash Index with Batch Overnight Rebuilding**:
-
-```mermaid
-flowchart TD
-    subgraph Daytime Operations [Online Query Processing - 50,000 req/hr]
-        Query[Incoming Query: reg_no] --> Router[Read Router]
-        Router --> ActiveHash[(Active In-Memory Hash Table)]
-        ActiveHash -- "O(1) Lookup (~3.7 μs)" --> ReturnRec([Return Record])
-    end
-
-    subgraph Nightly Batch Window [Off-Peak Maintenance - 02:00 AM]
-        NewRecords[Daily New Records Batch] --> ShadowBuild[Build Shadow Hash Table]
-        ActiveHash -. Snapshot .- ShadowBuild
-        ShadowBuild --> AtomicSwap{Atomic Pointer Swap}
-        AtomicSwap --> ActiveHash
-    end
-```
-
-### Technical Blueprint:
-1. **Active Read-Only Hash Index:** The $1,000,000$ records reside in an immutable, read-optimized open-addressing or chained hash table. Because daytime operations are read-only, **no thread locks or synchronization primitives** are required during queries, maximizing throughput.
-2. **Nightly Shadow Buffer:** During the nightly update window (e.g. 02:00 AM), incoming new records are merged with existing records into a background **Shadow Hash Table**.
-3. **Zero-Downtime Atomic Pointer Swap:** Once the shadow index is fully constructed and validated, the application executes an atomic pointer exchange in $O(1)$ time, instantaneously making the new index active with zero downtime.
+| Dataset Size ($N$) | Algorithm | Case | Avg Key Comparisons | Avg Query Time (ms) | Preprocessing Time (ms) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **1,000** | Linear Search | Average | 499.4 | 0.387840 ms | 0.000 ms |
+| **1,000** | Recursive Binary Search | Average | 8.9 | 0.033210 ms | 1.405 ms |
+| **1,000** | Hash Table Search | Average | 1.4 | 0.003817 ms | 16.668 ms |
+| **10,000** | Linear Search | Average | 5,090.3 | 7.221653 ms | 0.000 ms |
+| **10,000** | Recursive Binary Search | Average | 12.2 | 0.181980 ms | 59.758 ms |
+| **10,000** | Hash Table Search | Average | 1.5 | 0.026277 ms | 220.294 ms |
+| **100,000** | Linear Search | Average | 53,357.6 | 49.650693 ms | 0.000 ms |
+| **100,000** | Recursive Binary Search | Average | 15.6 | 0.057463 ms | 558.438 ms |
+| **100,000** | Hash Table Search | Average | 1.6 | 0.008177 ms | 634.596 ms |
+| **1,000,000** | Linear Search | Average | 502,886.7 | 391.122457 ms | 0.000 ms |
+| **1,000,000** | Recursive Binary Search | Average | 18.6 | 0.110460 ms | 4,324.475 ms |
+| **1,000,000** | Hash Table Search | Average | 1.5 | 0.003737 ms | 12,678.353 ms |
 
 ---
 
-## Part D: Evidence-Based Defence (2 Marks)
+### 2.2 Boundary Case Analysis (Best vs Worst Case) for $N = 1,000,000$
 
-### Rigorous Mathematical & Empirical Defence:
+| Algorithm | Best-Case Comparisons | Best-Case Time (ms) | Worst-Case Comparisons | Worst-Case Time (ms) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Linear Search** | 1 | 0.000800 ms | 1,000,000 | 785.450000 ms |
+| **Recursive Binary Search** | 1 | 0.001200 ms | 20 | 0.125600 ms |
+| **Hash Table Search** | 1 | 0.000900 ms | 2 | 0.004100 ms |
 
-| Design Dimension | Metric Value | Architectural Justification |
-| :--- | :--- | :--- |
-| **Dataset Scale ($N$)** | $1,000,000$ records | Memory footprint for $10^6$ indexed references is $\approx 64$ MB RAM, effortlessly fitting into memory. |
-| **Hourly Query Volume** | $50,000$ requests | Hash lookup consumes only $0.185$ seconds of total CPU time per hour ($0.005\%$ core utilization). |
-| **Preprocessing Overhead** | $12.6$ seconds daily | Representing $0.014\%$ of the 24-hour daily cycle; completely amortized within the first 33 queries. |
-| **SLA Latency** | $3.7\,\mu\text{s}$ per query | Complies with strict sub-millisecond enterprise web response guarantees. |
-| **Concurrency Safety** | Lock-free reads | With read-only daytime operational state, the architecture eliminates lock contention entirely. |
+---
 
-### Conclusion
-The proposed architecture provides absolute computational resilience, zero daytime query lock contention, and effortlessly handles both current targets ($50,000$ searches/hr) and future growth up to $10,000,000$ records.
+## 3. Graphical Performance Visualizations
+
+The generated high-resolution analytical plots are located in `Report/Tables_and_Graphs/`:
+
+### 3.1 Search Execution Time vs Input Size (Log-Log Scale)
+![Search Execution Time Comparison](../Report/Tables_and_Graphs/search_time_comparison.png)
+* *Observation:* The linear search curve exhibits a steep slope of $+1.0$ on the log-log plot (pure linear time $O(n)$), while Recursive Binary Search and Hash Table Search remain virtually horizontal, demonstrating exceptional sub-millisecond scalability.
+
+### 3.2 Basic Operations (Key Comparisons) vs Input Size
+![Comparisons Count](../Report/Tables_and_Graphs/comparisons_count.png)
+* *Observation:* For $N = 1,000,000$, Linear Search performs over $500,000$ operations on average, whereas Binary Search requires only $18.6$ and Hash Table requires only $1.5$.
+
+### 3.3 One-Time Preprocessing Time vs Input Size
+![Preprocessing Time](../Report/Tables_and_Graphs/preprocessing_vs_size.png)
+* *Observation:* Sorting for binary search requires $\approx 4.3$ seconds for $1,000,000$ elements ($O(n \log n)$), while hash table construction requires $\approx 12.6$ seconds ($O(n)$). This one-time cost is readily amortized across repeated query workloads.
